@@ -1,0 +1,4 @@
+# Antrean batch video untuk menguji 4 job bersamaan & segment pool
+https://vidara.to/v/TW8llpENulKui
+https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8
+https://example.com/404-video-test

@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Downloaded files & temporary working directories
+downloads/*
+!downloads/.gitkeep
+.temp_*
+
+# Local / scratch files
+link.txt
+links.txt
+New Text Document.txt
+*.log
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

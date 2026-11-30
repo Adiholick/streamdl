@@ -1,0 +1,14 @@
+{
+  "name": "streamdl",
+  "version": "1.0.0",
+  "description": "Lightweight Headless Browser Video Stream Downloader for Windows Terminal",
+  "type": "module",
+  "main": "src/cli.js",
+  "scripts": {
+    "start": "node src/cli.js",
+    "test:e2e": "node src/cli.js \"https://vidara.to/v/TW8llpENulKui\""
+  },
+  "dependencies": {
+    "playwright-core": "^1.50.0"
+  }
+}
