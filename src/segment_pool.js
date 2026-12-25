@@ -19,13 +19,14 @@ import {
 /**
  * Parses Master Playlist to find the best quality stream URL.
  */
-async function resolveMasterPlaylist(playlistUrl, headers = {}) {
+async function resolveMasterPlaylist(playlistUrl, headers = {}, onStatus) {
   const res = await fetch(playlistUrl, { headers });
   
   if (res.status === 429) {
-    log(`  [!] 429 Too Many Requests (Playlist). Menunggu 10 detik...`, colors.yellow);
+    if (onStatus) onStatus('429 Too Many Requests (Playlist), tunggu 10s...');
+    else log(`  [!] 429 Too Many Requests (Playlist). Menunggu 10 detik...`, colors.yellow);
     await sleep(10000);
-    return resolveMasterPlaylist(playlistUrl, headers);
+    return resolveMasterPlaylist(playlistUrl, headers, onStatus);
   }
 
   if (!res.ok) {
@@ -58,7 +59,7 @@ async function resolveMasterPlaylist(playlistUrl, headers = {}) {
 
     if (bestUri) {
       const resolved = new URL(bestUri, playlistUrl).href;
-      return resolveMasterPlaylist(resolved, headers);
+      return resolveMasterPlaylist(resolved, headers, onStatus);
     }
   }
 
@@ -67,20 +68,28 @@ async function resolveMasterPlaylist(playlistUrl, headers = {}) {
 }
 
 /**
- * Downloads a buffer with retry logic.
+ * Downloads a response body via streaming with a stall/inactivity timeout
+ * instead of a fixed total timeout, reporting chunk bytes in real time.
  */
-async function fetchWithRetry(url, headers = {}, retries = 5) {
+async function fetchWithRetry(url, headers = {}, retries = 5, onStatus, onChunk) {
   let lastError;
   for (let attempt = 1; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    let stallTimer = null;
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => controller.abort(new Error('Stall timeout (12s tanpa data)')), 12000);
+    };
+
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
+      resetStallTimer();
       const res = await fetch(url, { headers, signal: controller.signal });
-      clearTimeout(timer);
 
       if (res.status === 429) {
+        if (stallTimer) clearTimeout(stallTimer);
         const delay = attempt * 5000;
-        log(`  [!] 429 Too Many Requests (Segment). Retrying in ${delay/1000}s...`, colors.yellow);
+        if (onStatus) onStatus(`429 Too Many Requests, retry dalam ${delay / 1000}s...`);
+        else log(`  [!] 429 Too Many Requests (Segment). Retrying in ${delay / 1000}s...`, colors.yellow);
         await sleep(delay);
         continue;
       }
@@ -88,9 +97,31 @@ async function fetchWithRetry(url, headers = {}, retries = 5) {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status} ${res.statusText}`);
       }
-      const arrayBuf = await res.arrayBuffer();
-      return Buffer.from(arrayBuf);
+
+      if (!res.body) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (stallTimer) clearTimeout(stallTimer);
+        if (onChunk && buf.length > 0) onChunk(buf.length);
+        return buf;
+      }
+
+      const reader = res.body.getReader();
+      const chunks = [];
+      let totalLen = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        resetStallTimer();
+        chunks.push(value);
+        totalLen += value.byteLength;
+        if (onChunk) onChunk(value.byteLength);
+      }
+
+      if (stallTimer) clearTimeout(stallTimer);
+      return Buffer.concat(chunks, totalLen);
     } catch (err) {
+      if (stallTimer) clearTimeout(stallTimer);
       lastError = err;
       if (attempt < retries) {
         await sleep(attempt * 1000);
@@ -119,10 +150,11 @@ export async function downloadWithSegmentPool({
   title = 'video',
   outputDir = 'downloads',
   concurrency = 16,
-  onProgress
+  onProgress,
+  onStatus
 }) {
   // 1. Resolve master playlist and fetch media playlist
-  const { mediaUrl, playlistText } = await resolveMasterPlaylist(m3u8Url, headers);
+  const { mediaUrl, playlistText } = await resolveMasterPlaylist(m3u8Url, headers, onStatus);
 
   // 2. Parse segments and encryption keys from media playlist
   const lines = playlistText.split(/\r?\n/);
@@ -147,7 +179,7 @@ export async function downloadWithSegmentPool({
 
         if (uriMatch) {
           const keyUrl = new URL(uriMatch[1], mediaUrl).href;
-          currentKey = await fetchWithRetry(keyUrl, headers);
+          currentKey = await fetchWithRetry(keyUrl, headers, 5, onStatus);
         }
 
         if (ivMatch) {
@@ -219,17 +251,56 @@ export async function downloadWithSegmentPool({
   try {
     // 4. Download init segment if present (for fMP4)
     if (initSegment) {
-      const initBuf = await fetchWithRetry(initSegment.url, headers);
+      const initBuf = await fetchWithRetry(initSegment.url, headers, 5, onStatus);
       fs.writeFileSync(path.join(tempDir, initSegment.filename), initBuf);
     }
 
     // 5. Parallel download pool
     const total = segments.length;
+    const poolStartTime = Date.now();
     let completed = 0;
     let totalBytes = 0;
     let lastSpeedCheck = Date.now();
     let bytesSinceLastCheck = 0;
+    let currentSpeedBps = 0;
     let currentSpeedStr = '0 B/s';
+    let lastProgressEmit = 0;
+
+    const emitProgress = (force = false) => {
+      if (!onProgress) return;
+      const now = Date.now();
+      if (!force && now - lastProgressEmit < 100) return;
+      lastProgressEmit = now;
+
+      if (now - lastSpeedCheck > 400) {
+        const sec = (now - lastSpeedCheck) / 1000;
+        currentSpeedBps = bytesSinceLastCheck / sec;
+        currentSpeedStr = `${formatBytes(currentSpeedBps)}/s`;
+        lastSpeedCheck = now;
+        bytesSinceLastCheck = 0;
+      }
+
+      const elapsedSec = (now - poolStartTime) / 1000;
+      const rateSegPerSec = elapsedSec > 0.5 ? completed / elapsedSec : 0;
+      const etaSeconds = rateSegPerSec > 0 ? Math.round((total - completed) / rateSegPerSec) : null;
+      const percent = Math.floor((completed / total) * 100);
+
+      onProgress({
+        percent,
+        completed,
+        total,
+        speed: currentSpeedStr,
+        speedBps: currentSpeedBps,
+        etaSeconds,
+        downloadedBytes: totalBytes
+      });
+    };
+
+    const onChunk = (byteCount) => {
+      totalBytes += byteCount;
+      bytesSinceLastCheck += byteCount;
+      emitProgress(false);
+    };
 
     let nextIndex = 0;
     const workers = [];
@@ -241,39 +312,18 @@ export async function downloadWithSegmentPool({
         if (idx >= total) break;
 
         const seg = segments[idx];
-        let buf = await fetchWithRetry(seg.url, headers);
+        let buf = await fetchWithRetry(seg.url, headers, 5, onStatus, onChunk);
 
         // Decrypt if AES-128
         if (seg.key && seg.iv) {
           buf = decryptSegment(buf, seg.key, seg.iv);
         }
 
-        // Write segment to local temp file
-        fs.writeFileSync(path.join(tempDir, seg.filename), buf);
+        // Write segment asynchronously so disk I/O does not block network workers
+        await fs.promises.writeFile(path.join(tempDir, seg.filename), buf);
 
         completed++;
-        totalBytes += buf.length;
-        bytesSinceLastCheck += buf.length;
-
-        const now = Date.now();
-        if (now - lastSpeedCheck > 400) {
-          const sec = (now - lastSpeedCheck) / 1000;
-          const bps = bytesSinceLastCheck / sec;
-          currentSpeedStr = `${formatBytes(bps)}/s`;
-          lastSpeedCheck = now;
-          bytesSinceLastCheck = 0;
-        }
-
-        const percent = Math.floor((completed / total) * 100);
-        if (onProgress) {
-          onProgress({
-            percent,
-            completed,
-            total,
-            speed: currentSpeedStr,
-            downloadedBytes: totalBytes
-          });
-        }
+        emitProgress(completed === total);
       }
     };
 
@@ -282,6 +332,19 @@ export async function downloadWithSegmentPool({
       workers.push(worker());
     }
     await Promise.all(workers);
+
+    if (onProgress) {
+      onProgress({
+        percent: 100,
+        completed: total,
+        total,
+        speed: '',
+        speedBps: 0,
+        etaSeconds: null,
+        phase: 'REMUX',
+        downloadedBytes: totalBytes
+      });
+    }
 
     // 6. Generate local M3U8 pointing to downloaded local files
     let localM3u8 = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n';
@@ -316,7 +379,6 @@ export async function downloadWithSegmentPool({
       '-i', localM3u8Path,
       '-c', 'copy',
       '-bsf:a', 'aac_adtstoasc',
-      '-movflags', 'faststart',
       outputPath
     ];
 

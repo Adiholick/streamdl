@@ -1,6 +1,7 @@
 // src/cli.js
 import readline from 'readline/promises';
 import { QueueManager } from './queue.js';
+import { expandFolderUrls } from './sniffer.js';
 import {
   colors,
   log,
@@ -9,12 +10,12 @@ import {
   sweepResidualTempDirs
 } from './utils.js';
 
-function printBanner() {
+function printBanner(concurrency) {
   console.log();
-  log(`╔══════════════════════════════════════════════════════════════════╗`, colors.cyan);
-  log(`║   STREAMDL - HEADLESS VIDEO STREAM DOWNLOADER BOT (WINDOWS)      ║`, colors.bold + colors.cyan);
-  log(`║   Interactive Mode • Async Queue • 16 Segmen Pool                ║`, colors.dim + colors.cyan);
-  log(`╚══════════════════════════════════════════════════════════════════╝`, colors.cyan);
+  log(`  ╭──────────────────────────────────────────────────────────────────╮`, colors.cyan);
+  log(`  │  ${colors.brightWhite}STREAMDL${colors.cyan}  •  ${colors.brightCyan}Headless Video Stream Downloader${colors.cyan}                  │`, colors.bold + colors.cyan);
+  log(`  │  ${colors.dim}Parallel Jobs: ${concurrency}  │  Segment Pool: 16x  │  Zero-Residual Cleaner${colors.reset}${colors.cyan}   │`, colors.cyan);
+  log(`  ╰──────────────────────────────────────────────────────────────────╯`, colors.cyan);
   console.log();
 }
 
@@ -51,50 +52,88 @@ async function main() {
 
   const queueManager = new QueueManager(concurrency);
 
-  printBanner();
+  printBanner(concurrency);
 
-  // Process initial CLI URLs if any
-  if (cliUrls.length > 0) {
-    log(`[🚀] Menambahkan ${cliUrls.length} link dari CLI ke antrean...`, colors.cyan);
-    queueManager.addUrls(cliUrls);
-  }
-
-  // Setup interactive loop
-  log(`Ketik/tempel link video kapan saja (pisahkan spasi/koma),`, colors.dim);
-  log(`atau masukkan nama file teks (contoh: links.txt), atau ketik 'exit'.\n`, colors.dim);
+  log(`  ${colors.dim}Tempel link video (pisahkan spasi/koma), nama file teks (mis. links.txt),${colors.reset}`);
+  log(`  ${colors.dim}atau ketik ${colors.brightWhite}status${colors.dim} / ${colors.brightWhite}clear${colors.dim} / ${colors.brightWhite}exit${colors.dim}.${colors.reset}\n`);
 
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
-    prompt: `${colors.bold}${colors.cyan}StreamDL > ${colors.reset}`
+    prompt: `  ${colors.bold}${colors.brightCyan}StreamDL${colors.reset} ${colors.dim}❯${colors.reset} `
   });
 
-  rl.prompt();
+  queueManager.onIdle = () => {
+    console.log();
+    rl.prompt();
+  };
 
-  rl.on('line', (line) => {
+  // Process initial CLI URLs if any
+  if (cliUrls.length > 0) {
+    const expanded = await expandFolderUrls(cliUrls);
+    if (expanded.length > 0) {
+      queueManager.printLog(`  [🚀] Menambahkan ${expanded.length} link dari CLI ke antrean...`, colors.brightCyan);
+      queueManager.addUrls(expanded);
+    } else {
+      rl.prompt();
+    }
+  } else {
+    rl.prompt();
+  }
+
+  rl.on('line', async (line) => {
     const trimmed = line.trim();
     if (!trimmed) {
-      rl.prompt();
+      if (queueManager.activeJobs === 0) rl.prompt();
       return;
     }
-    
-    if (trimmed.toLowerCase() === 'exit' || trimmed.toLowerCase() === 'quit' || trimmed.toLowerCase() === 'q') {
-      log('\nSampai jumpa!', colors.yellow);
+
+    const cmd = trimmed.toLowerCase();
+    if (cmd === 'exit' || cmd === 'quit' || cmd === 'q') {
+      queueManager.multibar.stop();
+      log('\n  Sampai jumpa!', colors.yellow);
       process.exit(0);
+    }
+
+    if (cmd === 'clear' || cmd === 'cls') {
+      queueManager.multibar.clear();
+      console.clear();
+      printBanner(concurrency);
+      if (queueManager.activeJobs > 0) {
+        queueManager.multibar.render();
+      } else {
+        rl.prompt();
+      }
+      return;
+    }
+
+    if (cmd === 'status') {
+      queueManager.printLog(
+        `  [ℹ] Aktif: ${queueManager.activeJobs}/${concurrency} • Antrean: ${queueManager.queue.length} • Selesai: ${queueManager.completedCount} • Gagal: ${queueManager.failedCount}`,
+        colors.brightCyan
+      );
+      if (queueManager.activeJobs === 0) rl.prompt();
+      return;
     }
 
     const extracted = extractUrls(trimmed);
     if (extracted.length === 0) {
-      log(`[!] Tidak ditemukan link valid.`, colors.yellow);
+      queueManager.printLog(`  [!] Tidak ditemukan link valid.`, colors.yellow);
+      if (queueManager.activeJobs === 0) rl.prompt();
     } else {
-      log(`[+] Menambahkan ${extracted.length} link ke antrean...`, colors.cyan);
-      queueManager.addUrls(extracted);
+      const expanded = await expandFolderUrls(extracted);
+      if (expanded.length === 0) {
+        if (queueManager.activeJobs === 0) rl.prompt();
+      } else {
+        queueManager.printLog(`  [+] Menambahkan ${expanded.length} link ke antrean...`, colors.brightCyan);
+        queueManager.addUrls(expanded);
+      }
     }
-    rl.prompt();
   });
 
   rl.on('SIGINT', () => {
-    log('\n\nSampai jumpa!', colors.yellow);
+    queueManager.multibar.stop();
+    log('\n\n  Sampai jumpa!', colors.yellow);
     process.exit(0);
   });
 }

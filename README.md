@@ -25,6 +25,9 @@
 - **Ekstraksi Header Lengkap & Bypass Ekstensi**:
   - Menyadap header asli (`Referer`, `Cookie`, `User-Agent`, `Origin`) untuk menghindari blokir `HTTP 403 Forbidden`.
   - Mengizinkan segmen tersamar (`.js`, `.bin`, `.png`) via `-allowed_segment_extensions ALL`.
+- **Dukungan Situs Fleksibel (Vidara, Vikuy & Universal MP4/HLS)**:
+  - Ekstraktor cepat instan tanpa browser (~400ms) untuk **Vidara** (`vidara.to`, `sufgbva.com`) dan **Vikuy** (`vikuy.click`).
+  - Sniffer otomatis Playwright untuk situs pemutar video HLS (`.m3u8`) maupun direct video (`.mp4`, `.webm`).
 - **Pelepasan Memori Browser Seketika**:
   - Browser Playwright hanya hidup 2–3 detik untuk menyadap stream, kemudian langsung ditutup seketika untuk melepaskan 100% RAM browser.
 

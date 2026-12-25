@@ -14,7 +14,92 @@ export const colors = {
   cyan: '\x1b[36m',
   white: '\x1b[37m',
   gray: '\x1b[90m',
+  brightRed: '\x1b[91m',
+  brightGreen: '\x1b[92m',
+  brightYellow: '\x1b[93m',
+  brightBlue: '\x1b[94m',
+  brightMagenta: '\x1b[95m',
+  brightCyan: '\x1b[96m',
+  brightWhite: '\x1b[97m',
 };
+
+const ANSI_REGEX = /\x1b\[[0-9;]*m/g;
+
+export function stripAnsi(str) {
+  return typeof str === 'string' ? str.replace(ANSI_REGEX, '') : '';
+}
+
+function isWideCodePoint(cp) {
+  return (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    cp === 0x2329 || cp === 0x232a ||
+    (cp >= 0x2600 && cp <= 0x27bf) || // Misc symbols & dingbats (⚡, ✔, ✖, etc.)
+    (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) || // Emojis
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  );
+}
+
+/**
+ * Computes approximate terminal display width (columns) of a string, ignoring ANSI codes.
+ */
+export function stringWidth(str) {
+  if (!str || typeof str !== 'string') return 0;
+  const clean = stripAnsi(str);
+  let width = 0;
+  for (const ch of clean) {
+    const cp = ch.codePointAt(0);
+    if (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0xfe0f || cp === 0x200d) {
+      continue;
+    }
+    width += isWideCodePoint(cp) ? 2 : 1;
+  }
+  return width;
+}
+
+/**
+ * Truncates a string containing ANSI escape codes to fit within maxCols display columns
+ * without breaking color sequences or wrapping in the terminal.
+ */
+export function truncateAnsi(str, maxCols) {
+  if (!str || maxCols <= 0) return '';
+  if (stringWidth(str) <= maxCols) return str;
+
+  const limit = Math.max(1, maxCols - 1); // reserve 1 col for '…'
+  let visible = 0;
+  let result = '';
+  let i = 0;
+
+  while (i < str.length) {
+    if (str[i] === '\x1b' && str[i + 1] === '[') {
+      const endIdx = str.indexOf('m', i);
+      if (endIdx !== -1) {
+        result += str.slice(i, endIdx + 1);
+        i = endIdx + 1;
+        continue;
+      }
+    }
+    const cp = str.codePointAt(i);
+    const charLen = cp > 0xffff ? 2 : 1;
+    const ch = str.slice(i, i + charLen);
+    const w = (cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0xfe0f || cp === 0x200d)
+      ? 0
+      : (isWideCodePoint(cp) ? 2 : 1);
+
+    if (visible + w > limit) break;
+    result += ch;
+    visible += w;
+    i += charLen;
+  }
+
+  return `${result}${colors.reset}…`;
+}
 
 export function log(msg, color = colors.reset) {
   console.log(`${color}${msg}${colors.reset}`);
@@ -167,6 +252,7 @@ export function initCleanupHooks() {
   cleanupHooked = true;
 
   const handleExit = () => {
+    try { process.stdout.write('\x1b[?25h'); } catch {}
     cleanAllActiveTemp();
     sweepResidualTempDirs();
   };
